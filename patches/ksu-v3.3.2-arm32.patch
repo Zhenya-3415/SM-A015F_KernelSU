@@ -1,0 +1,60 @@
+diff --git a/manager/app/build.gradle.kts b/manager/app/build.gradle.kts
+index f548cd22..2a88727f 100644
+--- a/manager/app/build.gradle.kts
++++ b/manager/app/build.gradle.kts
+@@ -161,7 +161,7 @@ android {
+         }
+ 
+         ndk {
+-            abiFilters += listOf("arm64-v8a", "x86_64", "riscv64")
++            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64", "riscv64")
+         }
+     }
+ 
+diff --git a/userspace/ksud/bin/arm/.gitkeep b/userspace/ksud/bin/arm/.gitkeep
+new file mode 100644
+index 00000000..e69de29b
+diff --git a/userspace/ksud/src/assets.rs b/userspace/ksud/src/assets.rs
+index 98642a50..e156749f 100644
+--- a/userspace/ksud/src/assets.rs
++++ b/userspace/ksud/src/assets.rs
+@@ -53,6 +53,11 @@ struct Asset;
+ #[folder = "bin/aarch64"]
+ struct Asset;
+ 
++#[cfg(all(target_arch = "arm", target_os = "android"))]
++#[derive(RustEmbed)]
++#[folder = "bin/arm"]
++struct Asset;
++
+ #[cfg(all(target_arch = "riscv64", target_os = "android"))]
+ #[derive(RustEmbed)]
+ #[folder = "bin/riscv64"]
+diff --git a/userspace/ksud/src/ksucalls.rs b/userspace/ksud/src/ksucalls.rs
+index b56c30c6..d0fd9fce 100644
+--- a/userspace/ksud/src/ksucalls.rs
++++ b/userspace/ksud/src/ksucalls.rs
+@@ -51,6 +51,10 @@ extern "C" fn sigsys_handler(
+         {
+             (*ucontext).uc_mcontext.regs[0] = (-libc::EPERM) as u64;
+         }
++        #[cfg(target_arch = "arm")]
++        {
++            (*ucontext).uc_mcontext.arm_r0 = -libc::EPERM as libc::c_ulong;
++        }
+         #[cfg(target_arch = "x86_64")]
+         {
+             let rax = libc::REG_RAX as usize;
+diff --git a/userspace/ksud/src/module.rs b/userspace/ksud/src/module.rs
+index d2bdfe2e..510e95b9 100644
+--- a/userspace/ksud/src/module.rs
++++ b/userspace/ksud/src/module.rs
+@@ -229,7 +229,7 @@ impl SigchldBlock {
+             }
+             let timeout = libc::timespec {
+                 tv_sec: remaining.as_secs() as libc::time_t,
+-                tv_nsec: remaining.subsec_nanos().into(),
++                tv_nsec: remaining.subsec_nanos() as _,
+             };
+             // SIGCHLD stays blocked between waitpid and sigtimedwait to avoid lost wakeups.
+             if unsafe {

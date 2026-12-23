@@ -1,0 +1,60 @@
+name: arm32 ksud + manager
+on:
+  workflow_dispatch:
+  push:
+    paths: ['patches/**', '.github/workflows/arm32.yml']
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with: { path: port }
+      - uses: actions/checkout@v7
+        with: { repository: tiann/KernelSU, ref: v3.3.2, fetch-depth: 0, path: ksu }
+      - name: Apply arm32 patch
+        working-directory: ksu
+        run: git apply ../port/patches/ksu-v3.3.2-arm32.patch
+      - uses: nttld/setup-ndk@v1
+        id: ndk
+        with: { ndk-version: r29 }
+      - name: Build ksud (armv7)
+        working-directory: ksu
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          rustup update stable
+          rustup target add armv7-linux-androideabi
+          BIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="$BIN/armv7a-linux-androideabi26-clang"
+          export CC_armv7_linux_androideabi="$BIN/armv7a-linux-androideabi26-clang"
+          export AR_armv7_linux_androideabi="$BIN/llvm-ar"
+          export BINDGEN_EXTRA_CLANG_ARGS_armv7_linux_androideabi="--target=armv7a-linux-androideabi26 --sysroot=$BIN/../sysroot"
+          cargo build -p ksud --release --target armv7-linux-androideabi
+          mkdir -p manager/app/src/main/jniLibs/armeabi-v7a
+          cp target/armv7-linux-androideabi/release/ksud manager/app/src/main/jniLibs/armeabi-v7a/libksud.so
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ksud-armv7
+          path: ksu/target/armv7-linux-androideabi/release/ksud
+      - uses: actions/setup-java@v6
+        with: { distribution: temurin, java-version: 21 }
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Build manager
+        working-directory: ksu/manager
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE }}
+          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then echo "::error::Нет секрета KEYSTORE, менеджер не собран (ksud уже в артефактах)"; exit 1; fi
+          echo "$KEYSTORE_B64" | base64 -d > key.jks
+          printf 'KEYSTORE_FILE=key.jks\nKEYSTORE_PASSWORD=%s\nKEY_ALIAS=%s\nKEY_PASSWORD=%s\n' "$KS_PASS" "$KEY_ALIAS" "$KEY_PASS" >> gradle.properties
+          keytool -exportcert -keystore key.jks -storepass "$KS_PASS" -alias "$KEY_ALIAS" -file cert.der
+          printf 'KSU_EXPECTED_SIZE=0x%x\n' "$(stat -c %s cert.der)"
+          echo "KSU_EXPECTED_HASH=$(sha256sum cert.der | cut -d' ' -f1)"
+          ./gradlew assembleRelease
+      - uses: actions/upload-artifact@v7
+        with:
+          name: manager-arm32
+          path: ksu/manager/app/build/outputs/apk/release/*.apk
