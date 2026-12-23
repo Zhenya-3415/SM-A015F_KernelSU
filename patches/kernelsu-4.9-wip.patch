@@ -1,6 +1,6 @@
 diff -ruN -x .tmp_versions a/kernelsu/Kbuild b/kernelsu/Kbuild
 --- a/kernelsu/Kbuild	2026-12-23 06:21:50.061083911 +0000
-+++ b/kernelsu/Kbuild	2026-12-23 06:25:40.943161096 +0000
++++ b/kernelsu/Kbuild	2026-12-23 06:25:47.032290667 +0000
 @@ -54,7 +54,6 @@
  kernelsu-objs += supercall/perm.o
  kernelsu-objs += supercall/supercall.o
@@ -32,7 +32,7 @@ diff -ruN -x .tmp_versions a/kernelsu/Kbuild b/kernelsu/Kbuild
  # Keep a new line here!! Because someone may append config
 diff -ruN -x .tmp_versions a/kernelsu/compat/compat_49.h b/kernelsu/compat/compat_49.h
 --- a/kernelsu/compat/compat_49.h	1970-01-01 00:00:00.000000000 +0000
-+++ b/kernelsu/compat/compat_49.h	2026-12-23 06:25:40.947049418 +0000
++++ b/kernelsu/compat/compat_49.h	2026-12-23 06:25:47.035386325 +0000
 @@ -0,0 +1,141 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/* API, которых нет в 4.9. Подключается через -include только для старых ядер. */
@@ -177,42 +177,42 @@ diff -ruN -x .tmp_versions a/kernelsu/compat/compat_49.h b/kernelsu/compat/compa
 +#endif
 diff -ruN -x .tmp_versions a/kernelsu/compat/include/linux/compiler_types.h b/kernelsu/compat/include/linux/compiler_types.h
 --- a/kernelsu/compat/include/linux/compiler_types.h	1970-01-01 00:00:00.000000000 +0000
-+++ b/kernelsu/compat/include/linux/compiler_types.h	2026-12-23 06:25:40.947027446 +0000
++++ b/kernelsu/compat/include/linux/compiler_types.h	2026-12-23 06:25:47.035355882 +0000
 @@ -0,0 +1,2 @@
 +#include <linux/compiler.h>
 +#include <linux/types.h>
 diff -ruN -x .tmp_versions a/kernelsu/compat/include/linux/minmax.h b/kernelsu/compat/include/linux/minmax.h
 --- a/kernelsu/compat/include/linux/minmax.h	1970-01-01 00:00:00.000000000 +0000
-+++ b/kernelsu/compat/include/linux/minmax.h	2026-12-23 06:25:40.947039143 +0000
++++ b/kernelsu/compat/include/linux/minmax.h	2026-12-23 06:25:47.035371815 +0000
 @@ -0,0 +1 @@
 +#include <linux/kernel.h>
 diff -ruN -x .tmp_versions a/kernelsu/compat/include/linux/sched/signal.h b/kernelsu/compat/include/linux/sched/signal.h
 --- a/kernelsu/compat/include/linux/sched/signal.h	1970-01-01 00:00:00.000000000 +0000
-+++ b/kernelsu/compat/include/linux/sched/signal.h	2026-12-23 06:25:40.946966890 +0000
++++ b/kernelsu/compat/include/linux/sched/signal.h	2026-12-23 06:25:47.035286278 +0000
 @@ -0,0 +1,2 @@
 +/* <4.11: всё лежит в linux/sched.h */
 +#include <linux/sched.h>
 diff -ruN -x .tmp_versions a/kernelsu/compat/include/linux/sched/task.h b/kernelsu/compat/include/linux/sched/task.h
 --- a/kernelsu/compat/include/linux/sched/task.h	1970-01-01 00:00:00.000000000 +0000
-+++ b/kernelsu/compat/include/linux/sched/task.h	2026-12-23 06:25:40.946979748 +0000
++++ b/kernelsu/compat/include/linux/sched/task.h	2026-12-23 06:25:47.035302841 +0000
 @@ -0,0 +1,2 @@
 +/* <4.11: всё лежит в linux/sched.h */
 +#include <linux/sched.h>
 diff -ruN -x .tmp_versions a/kernelsu/compat/include/linux/sched/task_stack.h b/kernelsu/compat/include/linux/sched/task_stack.h
 --- a/kernelsu/compat/include/linux/sched/task_stack.h	1970-01-01 00:00:00.000000000 +0000
-+++ b/kernelsu/compat/include/linux/sched/task_stack.h	2026-12-23 06:25:40.946992655 +0000
++++ b/kernelsu/compat/include/linux/sched/task_stack.h	2026-12-23 06:25:47.035320314 +0000
 @@ -0,0 +1,2 @@
 +/* <4.11: всё лежит в linux/sched.h */
 +#include <linux/sched.h>
 diff -ruN -x .tmp_versions a/kernelsu/compat/include/linux/sched/user.h b/kernelsu/compat/include/linux/sched/user.h
 --- a/kernelsu/compat/include/linux/sched/user.h	1970-01-01 00:00:00.000000000 +0000
-+++ b/kernelsu/compat/include/linux/sched/user.h	2026-12-23 06:25:40.947008240 +0000
++++ b/kernelsu/compat/include/linux/sched/user.h	2026-12-23 06:25:47.035339818 +0000
 @@ -0,0 +1,2 @@
 +/* <4.11: всё лежит в linux/sched.h */
 +#include <linux/sched.h>
 diff -ruN -x .tmp_versions a/kernelsu/core/init.c b/kernelsu/core/init.c
 --- a/kernelsu/core/init.c	2026-12-23 06:21:50.063155832 +0000
-+++ b/kernelsu/core/init.c	2026-12-23 06:25:40.946246715 +0000
++++ b/kernelsu/core/init.c	2026-12-23 06:25:47.034840595 +0000
 @@ -260,9 +260,11 @@
  MODULE_LICENSE("GPL");
  MODULE_AUTHOR("weishu");
@@ -464,7 +464,7 @@ diff -ruN -x .tmp_versions a/kernelsu/feature/adb_root.c b/kernelsu/feature/adb_
 -}
 diff -ruN -x .tmp_versions a/kernelsu/feature/adb_root.h b/kernelsu/feature/adb_root.h
 --- a/kernelsu/feature/adb_root.h	2026-12-23 06:21:50.061374936 +0000
-+++ b/kernelsu/feature/adb_root.h	2026-12-23 06:25:40.943238888 +0000
++++ b/kernelsu/feature/adb_root.h	2026-12-23 06:25:47.032375202 +0000
 @@ -1,12 +1,10 @@
  #ifndef __KSU_H_ADB_ROOT
  #define __KSU_H_ADB_ROOT
@@ -486,7 +486,7 @@ diff -ruN -x .tmp_versions a/kernelsu/feature/adb_root.h b/kernelsu/feature/adb_
  #endif
 diff -ruN -x .tmp_versions a/kernelsu/infra/seccomp_cache.c b/kernelsu/infra/seccomp_cache.c
 --- a/kernelsu/infra/seccomp_cache.c	2026-12-23 06:21:50.062639467 +0000
-+++ b/kernelsu/infra/seccomp_cache.c	2026-12-23 06:25:40.945379987 +0000
++++ b/kernelsu/infra/seccomp_cache.c	2026-12-23 06:25:47.033967465 +0000
 @@ -1,4 +1,20 @@
  #include <linux/version.h>
 +#include "infra/seccomp_cache.h"
@@ -515,7 +515,7 @@ diff -ruN -x .tmp_versions a/kernelsu/infra/seccomp_cache.c b/kernelsu/infra/sec
 +#endif
 diff -ruN -x .tmp_versions a/kernelsu/policy/app_profile.c b/kernelsu/policy/app_profile.c
 --- a/kernelsu/policy/app_profile.c	2026-12-23 06:21:50.061618146 +0000
-+++ b/kernelsu/policy/app_profile.c	2026-12-23 06:25:40.943426875 +0000
++++ b/kernelsu/policy/app_profile.c	2026-12-23 06:25:47.032633369 +0000
 @@ -77,6 +77,18 @@
  static bool has_call_to_spin_lock = false;
  #endif
@@ -545,7 +545,7 @@ diff -ruN -x .tmp_versions a/kernelsu/policy/app_profile.c b/kernelsu/policy/app
  {
 diff -ruN -x .tmp_versions a/kernelsu/selinux/inode.c b/kernelsu/selinux/inode.c
 --- a/kernelsu/selinux/inode.c	2026-12-23 06:21:50.061164745 +0000
-+++ b/kernelsu/selinux/inode.c	2026-12-23 06:25:40.943049944 +0000
++++ b/kernelsu/selinux/inode.c	2026-12-23 06:25:47.032094930 +0000
 @@ -76,6 +76,8 @@
          return ERR_PTR(-EINVAL);
      }
@@ -555,3 +555,36 @@ diff -ruN -x .tmp_versions a/kernelsu/selinux/inode.c b/kernelsu/selinux/inode.c
  #else
      return selinux_inode(inode);
  #endif
+diff -ruN -x .tmp_versions a/kernelsu/selinux/selinux.c b/kernelsu/selinux/selinux.c
+--- a/kernelsu/selinux/selinux.c	2026-12-23 06:21:50.061178399 +0000
++++ b/kernelsu/selinux/selinux.c	2026-12-23 06:25:47.032110347 +0000
+@@ -219,18 +219,3 @@
+     return is_sid_match(cred, cached_adbd_sid, ADBD_CONTEXT);
+ }
+ 
+-void escape_to_root_for_adb_root(void)
+-{
+-    struct cred *cred = prepare_creds();
+-    if (!cred) {
+-        pr_err("Failed to prepare adbd's creds!\n");
+-        return;
+-    }
+-
+-    if (transive_to_domain(KERNEL_SU_CONTEXT, cred, true)) {
+-        pr_err("transive domain failed.\n");
+-        abort_creds(cred);
+-        return;
+-    }
+-    commit_creds(cred);
+-}
+diff -ruN -x .tmp_versions a/kernelsu/selinux/selinux.h b/kernelsu/selinux/selinux.h
+--- a/kernelsu/selinux/selinux.h	2026-12-23 06:21:50.061191669 +0000
++++ b/kernelsu/selinux/selinux.h	2026-12-23 06:25:47.032127298 +0000
+@@ -38,7 +38,6 @@
+ 
+ void setup_ksu_cred();
+ 
+-void escape_to_root_for_adb_root();
+ 
+ struct inode;
+ struct inode_security_struct;
