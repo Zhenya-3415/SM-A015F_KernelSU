@@ -1,0 +1,290 @@
+diff -ruN a/kernelsu/Kbuild b/kernelsu/Kbuild
+--- a/kernelsu/Kbuild	2026-12-23 06:21:50.061083911 +0000
++++ b/kernelsu/Kbuild	2026-12-23 06:21:50.064846658 +0000
+@@ -93,6 +93,13 @@
+ 
+ ccflags-y += -I$(KSU_KERNEL_DIR) -I$(KSU_KERNEL_DIR)/include
+ 
++# Ядра без слоя совместимости не собираются (4.9 и около того)
++ifeq ($(shell test $(VERSION) -eq 4 -a $(PATCHLEVEL) -lt 14; echo $$?),0)
++ccflags-y += -I$(KSU_KERNEL_DIR)/compat/include -include $(KSU_KERNEL_DIR)/compat/compat_49.h
++ccflags-y += -I$(objtree)/security/selinux/include
++KSU_STRICT := -Werror=int-conversion -Werror=incompatible-pointer-types
++endif
++
+ # preinit runner: a static nolibc binary embedded into kernelsu, see preinit/.
+ # It is built against the installed UAPI headers of the target kernel
+ # (CONFIG_HEADERS_INSTALL, enabled by gki_defconfig).
+@@ -201,5 +208,6 @@
+ 
+ ccflags-y += -Wno-strict-prototypes -Wno-int-conversion -Wno-gcc-compat -Wno-missing-prototypes
+ ccflags-y += -Wno-declaration-after-statement -Wno-unused-function
++ccflags-y += $(KSU_STRICT)
+ 
+ # Keep a new line here!! Because someone may append config
+diff -ruN a/kernelsu/compat/compat_49.h b/kernelsu/compat/compat_49.h
+--- a/kernelsu/compat/compat_49.h	1970-01-01 00:00:00.000000000 +0000
++++ b/kernelsu/compat/compat_49.h	2026-12-23 06:21:50.067086646 +0000
+@@ -0,0 +1,141 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* API, которых нет в 4.9. Подключается через -include только для старых ядер. */
++#ifndef __KSU_COMPAT_49_H
++#define __KSU_COMPAT_49_H
++
++#include <linux/version.h>
++#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 14, 0)
++#include <linux/kernel.h>
++#include <linux/module.h>
++#include <linux/sched.h>
++#include <linux/mm.h>
++#include <linux/slab.h>
++#include <linux/vmalloc.h>
++#include <linux/uaccess.h>
++#include <linux/poll.h>
++#include <linux/fs.h>
++#include <linux/string.h>
++
++typedef unsigned int __poll_t;
++#define EPOLLIN POLLIN
++#define EPOLLRDNORM POLLRDNORM
++#define EPOLLHUP POLLHUP
++#define EPOLLERR POLLERR
++#define TWA_RESUME true
++
++/*
++ * *_nofault: не спят и не уходят в page fault handler.
++ * USER_DS выставляется явно, access_ok не даёт подсунуть адрес ядра.
++ */
++static inline long copy_from_user_nofault(void *dst, const void __user *src, size_t size)
++{
++    long ret = -EFAULT;
++    mm_segment_t old_fs = get_fs();
++
++    set_fs(USER_DS);
++    if (access_ok(VERIFY_READ, src, size)) {
++        pagefault_disable();
++        ret = __copy_from_user_inatomic(dst, src, size) ? -EFAULT : 0;
++        pagefault_enable();
++    }
++    set_fs(old_fs);
++    return ret;
++}
++
++static inline long copy_to_user_nofault(void __user *dst, const void *src, size_t size)
++{
++    long ret = -EFAULT;
++    mm_segment_t old_fs = get_fs();
++
++    set_fs(USER_DS);
++    if (access_ok(VERIFY_WRITE, dst, size)) {
++        pagefault_disable();
++        ret = __copy_to_user_inatomic(dst, src, size) ? -EFAULT : 0;
++        pagefault_enable();
++    }
++    set_fs(old_fs);
++    return ret;
++}
++
++/* Возвращает длину вместе с NUL, как в новых ядрах. */
++static inline long strncpy_from_user_nofault(char *dst, const void __user *src, long count)
++{
++    mm_segment_t old_fs = get_fs();
++    long ret;
++
++    if (count <= 0)
++        return 0;
++    set_fs(USER_DS);
++    pagefault_disable();
++    ret = strncpy_from_user(dst, src, count);
++    pagefault_enable();
++    set_fs(old_fs);
++
++    if (ret >= count) {
++        ret = count;
++        dst[ret - 1] = '\0';
++    } else if (ret >= 0) {
++        ret++;
++    }
++    return ret;
++}
++
++/*
++ * До 4.14 у kernel_read/kernel_write другой порядок аргументов.
++ * Приводим вызовы KernelSU к новой семантике (позиция по указателю).
++ */
++static inline ssize_t ksu_compat_kernel_read(struct file *f, void *buf, size_t count, loff_t *pos)
++{
++    mm_segment_t old_fs = get_fs();
++    ssize_t ret;
++
++    set_fs(get_ds());
++    ret = vfs_read(f, (char __user *)buf, count, pos);
++    set_fs(old_fs);
++    return ret;
++}
++
++static inline ssize_t ksu_compat_kernel_write(struct file *f, const void *buf, size_t count, loff_t *pos)
++{
++    mm_segment_t old_fs = get_fs();
++    ssize_t ret;
++
++    set_fs(get_ds());
++    ret = vfs_write(f, (const char __user *)buf, count, pos);
++    set_fs(old_fs);
++    return ret;
++}
++#define kernel_read(f, b, c, p) ksu_compat_kernel_read(f, b, c, p)
++#define kernel_write(f, b, c, p) ksu_compat_kernel_write(f, b, c, p)
++
++#ifndef fallthrough
++#define fallthrough do {} while (0)
++#endif
++
++static inline void strscpy_pad(char *dst, const char *src, size_t size)
++{
++    ssize_t len = strscpy(dst, src, size);
++
++    if (len >= 0 && (size_t)len + 1 < size)
++        memset(dst + len + 1, 0, size - len - 1);
++}
++
++static inline void *kvmalloc_array(size_t n, size_t size, gfp_t flags)
++{
++    void *p;
++    size_t bytes;
++
++    if (size != 0 && n > SIZE_MAX / size)
++        return NULL;
++    bytes = n * size;
++    p = kmalloc(bytes, flags | __GFP_NOWARN);
++    if (p || (flags & GFP_KERNEL) != GFP_KERNEL)
++        return p;
++    return (flags & __GFP_ZERO) ? vzalloc(bytes) : vmalloc(bytes);
++}
++static inline void *kvcalloc(size_t n, size_t size, gfp_t flags)
++{
++    return kvmalloc_array(n, size, flags | __GFP_ZERO);
++}
++#endif
++#endif
+diff -ruN a/kernelsu/compat/include/linux/compiler_types.h b/kernelsu/compat/include/linux/compiler_types.h
+--- a/kernelsu/compat/include/linux/compiler_types.h	1970-01-01 00:00:00.000000000 +0000
++++ b/kernelsu/compat/include/linux/compiler_types.h	2026-12-23 06:21:50.067070119 +0000
+@@ -0,0 +1,2 @@
++#include <linux/compiler.h>
++#include <linux/types.h>
+diff -ruN a/kernelsu/compat/include/linux/minmax.h b/kernelsu/compat/include/linux/minmax.h
+--- a/kernelsu/compat/include/linux/minmax.h	1970-01-01 00:00:00.000000000 +0000
++++ b/kernelsu/compat/include/linux/minmax.h	2026-12-23 06:21:50.067078521 +0000
+@@ -0,0 +1 @@
++#include <linux/kernel.h>
+diff -ruN a/kernelsu/compat/include/linux/sched/signal.h b/kernelsu/compat/include/linux/sched/signal.h
+--- a/kernelsu/compat/include/linux/sched/signal.h	1970-01-01 00:00:00.000000000 +0000
++++ b/kernelsu/compat/include/linux/sched/signal.h	2026-12-23 06:21:50.067031248 +0000
+@@ -0,0 +1,2 @@
++/* <4.11: всё лежит в linux/sched.h */
++#include <linux/sched.h>
+diff -ruN a/kernelsu/compat/include/linux/sched/task.h b/kernelsu/compat/include/linux/sched/task.h
+--- a/kernelsu/compat/include/linux/sched/task.h	1970-01-01 00:00:00.000000000 +0000
++++ b/kernelsu/compat/include/linux/sched/task.h	2026-12-23 06:21:50.067040952 +0000
+@@ -0,0 +1,2 @@
++/* <4.11: всё лежит в linux/sched.h */
++#include <linux/sched.h>
+diff -ruN a/kernelsu/compat/include/linux/sched/task_stack.h b/kernelsu/compat/include/linux/sched/task_stack.h
+--- a/kernelsu/compat/include/linux/sched/task_stack.h	1970-01-01 00:00:00.000000000 +0000
++++ b/kernelsu/compat/include/linux/sched/task_stack.h	2026-12-23 06:21:50.067050198 +0000
+@@ -0,0 +1,2 @@
++/* <4.11: всё лежит в linux/sched.h */
++#include <linux/sched.h>
+diff -ruN a/kernelsu/compat/include/linux/sched/user.h b/kernelsu/compat/include/linux/sched/user.h
+--- a/kernelsu/compat/include/linux/sched/user.h	1970-01-01 00:00:00.000000000 +0000
++++ b/kernelsu/compat/include/linux/sched/user.h	2026-12-23 06:21:50.067061180 +0000
+@@ -0,0 +1,2 @@
++/* <4.11: всё лежит в linux/sched.h */
++#include <linux/sched.h>
+diff -ruN a/kernelsu/core/init.c b/kernelsu/core/init.c
+--- a/kernelsu/core/init.c	2026-12-23 06:21:50.063155832 +0000
++++ b/kernelsu/core/init.c	2026-12-23 06:21:50.066730693 +0000
+@@ -260,9 +260,11 @@
+ MODULE_LICENSE("GPL");
+ MODULE_AUTHOR("weishu");
+ MODULE_DESCRIPTION("Android KernelSU");
++#ifdef MODULE_IMPORT_NS
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0)
+ MODULE_IMPORT_NS("VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver");
+ MODULE_IMPORT_NS("ANDROID_GKI_VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver");
+ #else
+ MODULE_IMPORT_NS(VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver);
+ #endif
++#endif
+diff -ruN a/kernelsu/infra/seccomp_cache.c b/kernelsu/infra/seccomp_cache.c
+--- a/kernelsu/infra/seccomp_cache.c	2026-12-23 06:21:50.062639467 +0000
++++ b/kernelsu/infra/seccomp_cache.c	2026-12-23 06:21:50.066233021 +0000
+@@ -1,4 +1,20 @@
+ #include <linux/version.h>
++#include "infra/seccomp_cache.h"
++
++#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0)
++/*
++ * Action cache в seccomp появился в 5.11. Здесь фильтр не трогаем вообще:
++ * reboot(KSU_MAGIC) для доверенных uid пропускает точечная проверка в
++ * kernel/seccomp.c (ksu_seccomp_bypass).
++ */
++void ksu_seccomp_clear_cache(struct seccomp_filter *filter, int nr)
++{
++}
++
++void ksu_seccomp_allow_cache(struct seccomp_filter *filter, int nr)
++{
++}
++#else
+ #include <linux/fs.h>
+ #include <linux/nsproxy.h>
+ #include <linux/sched/task.h>
+@@ -63,3 +79,4 @@
+     }
+ #endif
+ }
++#endif
+diff -ruN a/kernelsu/policy/app_profile.c b/kernelsu/policy/app_profile.c
+--- a/kernelsu/policy/app_profile.c	2026-12-23 06:21:50.061618146 +0000
++++ b/kernelsu/policy/app_profile.c	2026-12-23 06:21:50.065267801 +0000
+@@ -77,6 +77,18 @@
+ static bool has_call_to_spin_lock = false;
+ #endif
+ 
++#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 9, 0)
++static void disable_seccomp(void)
++{
++    /* Меняется только current, так что достаточно siglock. */
++    spin_lock_irq(&current->sighand->siglock);
++    clear_thread_flag(TIF_SECCOMP);
++    current->seccomp.mode = 0;
++    put_seccomp_filter(current);
++    current->seccomp.filter = NULL;
++    spin_unlock_irq(&current->sighand->siglock);
++}
++#else
+ static void disable_seccomp(void)
+ {
+     struct task_struct *fake;
+@@ -121,6 +133,7 @@
+     seccomp_filter_release(fake);
+     kfree(fake);
+ }
++#endif
+ 
+ int escape_with_root_profile(void)
+ {
+diff -ruN a/kernelsu/selinux/inode.c b/kernelsu/selinux/inode.c
+--- a/kernelsu/selinux/inode.c	2026-12-23 06:21:50.061164745 +0000
++++ b/kernelsu/selinux/inode.c	2026-12-23 06:21:50.064907249 +0000
+@@ -76,6 +76,8 @@
+         return ERR_PTR(-EINVAL);
+     }
+     return security;
++#elif LINUX_VERSION_CODE < KERNEL_VERSION(5, 1, 0)
++    return inode->i_security;
+ #else
+     return selinux_inode(inode);
+ #endif
