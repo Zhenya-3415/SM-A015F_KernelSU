@@ -17,6 +17,7 @@
 #include "policy/allowlist.h"
 #include "manager/manager_identity.h"
 #include "infra/file_wrapper.h"
+#include "infra/symbol_resolver.h"
 #include "klog.h" // IWYU pragma: keep
 
 void ksu_manual_setresuid(uid_t old_uid)
@@ -50,4 +51,15 @@ int ksu_install_file_wrapper(int fd)
 
 void ksu_file_wrapper_init(void)
 {
+}
+
+/* Поиск символов ядра не портирован: адреса ядра наружу не отдаём. */
+unsigned long find_kernel_symbol_exact(const char *symbol_name)
+{
+    return 0;
+}
+
+int ksu_lookup_kernel_symbols(const char *const *names, unsigned long *addrs, u32 count)
+{
+    return -EOPNOTSUPP;
 }

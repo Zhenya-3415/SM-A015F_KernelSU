@@ -68,7 +68,13 @@ static inline void __user *userspace_stack_buffer(const void *d, size_t len)
     return copy_to_user(p, d, len) ? NULL : p;
 }
 
+#include <linux/version.h>
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 17, 0)
+#include <linux/syscalls.h>
+#define ksu_close_fd(fd) sys_close(fd)
+#else
 #define ksu_close_fd(fd) ({ ksyscall(close, fd); })
+#endif
 
 static inline struct file *ksu_filp_open_nonotify(const char *path, int flags)
 {
