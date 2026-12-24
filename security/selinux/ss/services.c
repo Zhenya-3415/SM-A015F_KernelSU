@@ -3448,3 +3448,88 @@ int security_read_policy(void **data, size_t *len)
 	return 0;
 
 }
+
+#ifdef CONFIG_KSU
+#include <linux/sizes.h>
+
+void ksu_sel_lock(void);
+void ksu_sel_unlock(void);
+
+/* Запас на правила, которые добавляет KernelSU и модули */
+#define KSU_POLICY_HEADROOM SZ_4M
+
+/*
+ * Живую policydb не трогаем: сериализуем её, читаем в отдельную копию,
+ * правим копию и загружаем штатным security_load_policy().
+ * modify() возвращает < 0, чтобы отменить обновление.
+ */
+int ksu_security_update_policy(int (*modify)(struct policydb *db, void *ctx),
+			       void *ctx)
+{
+	struct policydb *copy = NULL;
+	struct policy_file fp;
+	void *cur = NULL, *next = NULL;
+	size_t size, used;
+	int rc, ret;
+
+	ksu_sel_lock();
+	if (!ss_initialized) {
+		rc = -EINVAL;
+		goto unlock;
+	}
+
+	size = policydb.len + KSU_POLICY_HEADROOM;
+	cur = vmalloc(size);
+	copy = kzalloc(sizeof(*copy), GFP_KERNEL);
+	if (!cur || !copy) {
+		rc = -ENOMEM;
+		goto free;
+	}
+
+	fp.data = cur;
+	fp.len = size;
+	read_lock(&policy_rwlock);
+	rc = policydb_write(&policydb, &fp);
+	read_unlock(&policy_rwlock);
+	if (rc)
+		goto free;
+	used = size - fp.len;
+
+	fp.data = cur;
+	fp.len = used;
+	rc = policydb_read(copy, &fp);
+	if (rc)
+		goto free;
+
+	ret = modify(copy, ctx);
+	if (ret < 0) {
+		rc = ret;
+		goto destroy;
+	}
+
+	size = used + KSU_POLICY_HEADROOM;
+	next = vmalloc(size);
+	if (!next) {
+		rc = -ENOMEM;
+		goto destroy;
+	}
+	fp.data = next;
+	fp.len = size;
+	rc = policydb_write(copy, &fp);
+	if (rc)
+		goto destroy;
+
+	rc = security_load_policy(next, size - fp.len);
+	if (!rc)
+		rc = ret;
+destroy:
+	policydb_destroy(copy);
+free:
+	vfree(next);
+	vfree(cur);
+	kfree(copy);
+unlock:
+	ksu_sel_unlock();
+	return rc;
+}
+#endif

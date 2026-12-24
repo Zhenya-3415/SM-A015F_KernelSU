@@ -20,6 +20,9 @@
 #include <linux/fcntl.h>
 #include <linux/slab.h>
 #include <asm/uaccess.h>
+#ifdef CONFIG_KSU
+#include "../drivers/kernelsu/hook/manual_49.h"
+#endif
 #include <linux/fs.h>
 #include <linux/personality.h>
 #include <linux/pagemap.h>
@@ -369,6 +372,10 @@ SYSCALL_DEFINE3(faccessat, int, dfd, const char __user *, filename, int, mode)
 	struct vfsmount *mnt;
 	int res;
 	unsigned int lookup_flags = LOOKUP_FOLLOW;
+
+#ifdef CONFIG_KSU
+	ksu_manual_su_path(&filename);
+#endif
 
 	if (mode & ~S_IRWXO)	/* where's F_OK, X_OK, W_OK, R_OK? */
 		return -EINVAL;

@@ -1,0 +1,30 @@
+name: kernel
+on:
+  push:
+    branches: [kernel]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang-14 gcc-aarch64-linux-gnu bc bison flex libssl-dev device-tree-compiler
+      - name: Build
+        shell: bash
+        run: |
+          M=(make O=$PWD/../out ARCH=arm64 CC=clang-14 REAL_CC=clang-14 CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- HOSTCFLAGS=-fcommon DTC_EXT=/usr/bin/dtc CONFIG_BUILD_ARM64_DT_OVERLAY=y KSU_GIT_VERSION=2767 KSU_GIT_VERSION_VALID=1 KSU_EXPECTED_SIZE=0x388 KSU_EXPECTED_HASH=8be09f0e157f8d0cef9f80864bc0457a129f58d2f9c900af0a7b0ed943300314)
+          "${M[@]}" a01q_eur_open_defconfig
+          "${M[@]}" -j$(nproc) 2>&1 | tee ../build.log
+      - name: Show errors
+        if: failure()
+        run: grep -E 'error:|undefined reference|\*\*\*' ../build.log | head -10 | while read -r l; do echo "::error::$l"; done
+      - name: Collect
+        run: mkdir art && cp -r ../out/arch/arm64/boot ../out/.config art/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kernel
+          path: art
+          include-hidden-files: true

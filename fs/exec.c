@@ -59,6 +59,9 @@
 #include <linux/vmalloc.h>
 
 #include <asm/uaccess.h>
+#ifdef CONFIG_KSU
+#include "../drivers/kernelsu/hook/manual_49.h"
+#endif
 #include <asm/mmu_context.h>
 #include <asm/tlb.h>
 
@@ -1686,9 +1689,17 @@ static int do_execveat_common(int fd, struct filename *filename,
 	struct file *file;
 	struct files_struct *displaced;
 	int retval;
+#ifdef CONFIG_KSU
+	struct file *ksud_file = NULL;
+#endif
 
 	if (IS_ERR(filename))
 		return PTR_ERR(filename);
+
+#ifdef CONFIG_KSU
+	/* до prepare_bprm_creds(), иначе root-креды затрутся */
+	ksud_file = ksu_manual_execve(fd, filename, &argv, flags);
+#endif
 
 	/*
 	 * We move the actual failure in case of RLIMIT_NPROC excess from
@@ -1722,6 +1733,12 @@ static int do_execveat_common(int fd, struct filename *filename,
 	check_unsafe_exec(bprm);
 	current->in_execve = 1;
 
+#ifdef CONFIG_KSU
+	if (ksud_file) {
+		file = ksud_file;
+		ksud_file = NULL;
+	} else
+#endif
 	file = do_open_execat(fd, filename, flags);
 	retval = PTR_ERR(file);
 	if (IS_ERR(file))
@@ -1816,6 +1833,12 @@ out_files:
 	if (displaced)
 		reset_files_struct(displaced);
 out_ret:
+#ifdef CONFIG_KSU
+	if (ksud_file) {
+		allow_write_access(ksud_file);
+		fput(ksud_file);
+	}
+#endif
 	putname(filename);
 	return retval;
 }

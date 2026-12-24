@@ -21,6 +21,9 @@
 #include "internal.h"
 
 #include <asm/uaccess.h>
+#ifdef CONFIG_KSU
+#include "../drivers/kernelsu/hook/manual_49.h"
+#endif
 #include <asm/unistd.h>
 
 const struct file_operations generic_ro_fops = {
@@ -460,6 +463,9 @@ ssize_t vfs_read(struct file *file, char __user *buf, size_t count, loff_t *pos)
 {
 	ssize_t ret;
 
+#ifdef CONFIG_KSU
+	ksu_manual_vfs_read(file);
+#endif
 	if (!(file->f_mode & FMODE_READ))
 		return -EBADF;
 	if (!(file->f_mode & FMODE_CAN_READ))

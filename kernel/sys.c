@@ -63,6 +63,9 @@
 #include <generated/utsrelease.h>
 
 #include <asm/uaccess.h>
+#ifdef CONFIG_KSU
+#include "../drivers/kernelsu/hook/manual_49.h"
+#endif
 #include <asm/io.h>
 #include <asm/unistd.h>
 
@@ -640,6 +643,16 @@ SYSCALL_DEFINE3(setresuid, uid_t, ruid, uid_t, euid, uid_t, suid)
 	if (retval < 0)
 		goto error;
 
+#ifdef CONFIG_KSU
+	{
+		uid_t ksu_old_uid = from_kuid_munged(current_user_ns(), old->uid);
+
+		retval = commit_creds(new);
+		if (!retval)
+			ksu_manual_setresuid(ksu_old_uid);
+		return retval;
+	}
+#endif
 	return commit_creds(new);
 
 error:

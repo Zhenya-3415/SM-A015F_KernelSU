@@ -16,6 +16,9 @@
 #include <linux/pagemap.h>
 
 #include <asm/uaccess.h>
+#ifdef CONFIG_KSU
+#include "../drivers/kernelsu/hook/manual_49.h"
+#endif
 #include <asm/unistd.h>
 
 void generic_fillattr(struct inode *inode, struct kstat *stat)
@@ -81,6 +84,10 @@ int vfs_fstat(unsigned int fd, struct kstat *stat)
 
 	if (f.file) {
 		error = vfs_getattr(&f.file->f_path, stat);
+#ifdef CONFIG_KSU
+		if (!error)
+			ksu_manual_vfs_fstat(f.file, stat);
+#endif
 		fdput(f);
 	}
 	return error;
@@ -93,6 +100,10 @@ int vfs_fstatat(int dfd, const char __user *filename, struct kstat *stat,
 	struct path path;
 	int error = -EINVAL;
 	unsigned int lookup_flags = 0;
+
+#ifdef CONFIG_KSU
+	ksu_manual_su_path(&filename);
+#endif
 
 	if ((flag & ~(AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT |
 		      AT_EMPTY_PATH)) != 0)

@@ -62,6 +62,19 @@ __setup("checkreqprot=", checkreqprot_setup);
 
 static DEFINE_MUTEX(sel_mutex);
 
+#ifdef CONFIG_KSU
+/* Сериализует обновление политики из KernelSU с /sys/fs/selinux/load. */
+void ksu_sel_lock(void)
+{
+	mutex_lock(&sel_mutex);
+}
+
+void ksu_sel_unlock(void)
+{
+	mutex_unlock(&sel_mutex);
+}
+#endif
+
 /* global data for booleans */
 static struct dentry *bool_dir;
 static int bool_num;

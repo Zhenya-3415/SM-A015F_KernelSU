@@ -34,6 +34,9 @@
 #include <linux/security.h>
 #include <linux/tracehook.h>
 #include <linux/uaccess.h>
+#ifdef CONFIG_KSU
+#include "../drivers/kernelsu/hook/manual_49.h"
+#endif
 
 /**
  * struct seccomp_filter - container for seccomp BPF programs
@@ -689,6 +692,10 @@ int __secure_computing(const struct seccomp_data *sd)
 		__secure_computing_strict(this_syscall);  /* may call do_exit */
 		return 0;
 	case SECCOMP_MODE_FILTER:
+#ifdef CONFIG_KSU
+		if (ksu_manual_seccomp_allow(this_syscall))
+			return 0;
+#endif
 		return __seccomp_filter(this_syscall, sd, false);
 	default:
 		BUG();
