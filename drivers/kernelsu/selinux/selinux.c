@@ -30,6 +30,15 @@ static u32 cached_init_sid __read_mostly = 0;
 static u32 cached_adbd_sid __read_mostly = 0;
 u32 ksu_file_sid __read_mostly = 0;
 
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 1, 0)
+u32 ksu_current_sid(void)
+{
+    const struct task_security_struct *tsec = selinux_cred(current_cred());
+
+    return tsec ? tsec->sid : 0;
+}
+#endif
+
 static int transive_to_domain(const char *domain, struct cred *cred, bool clear_exec_sid)
 {
     u32 sid;

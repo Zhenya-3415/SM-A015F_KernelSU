@@ -16,6 +16,8 @@
 
 void setup_selinux(const char *, struct cred *);
 
+u32 ksu_current_sid(void);
+
 void setenforce(bool);
 
 bool getenforce(void);

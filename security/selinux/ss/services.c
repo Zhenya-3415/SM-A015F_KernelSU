@@ -3451,9 +3451,11 @@ int security_read_policy(void **data, size_t *len)
 
 #ifdef CONFIG_KSU
 /*
- * selinux_hide для <5.1: снимок живой policydb/sidtab и подмена их на
- * время одного запроса. Оригинальные sel_write_context/sel_write_access
- * при этом не меняются, им просто временно подсовывается старая политика.
+ * selinux_hide для <5.1: независимый, НЕИЗМЕНЯЕМЫЙ после создания снимок
+ * policydb/sidtab. Все функции ниже читают только backup_pdb/backup_sidtab
+ * и никогда не трогают живые policydb/sidtab/policy_rwlock, поэтому
+ * недоверенный читатель не может повлиять на решения SELinux для остальной
+ * системы, а остальная система не видит чужую политику даже на миг.
  */
 static struct policydb ksu_hide_backup_pdb;
 static struct sidtab ksu_hide_backup_sidtab;
@@ -3523,48 +3525,339 @@ void ksu_selinux_hide_drop_snapshot(void)
 	mutex_unlock(&ksu_hide_swap_mutex);
 }
 
-/*
- * Выполняет fn(arg), пока policydb/sidtab временно указывают на снимок.
- * avc_ss_reset сбрасывает кеш решений до и после, чтобы ни один запрос не
- * попал на устаревший или смешанный результат. Не годится для хуков на
- * обычном пути выполнения (exec/setxattr и т.п.): подмена видна всем CPU
- * и всем параллельным проверкам, поэтому используется только для одиночных,
- * явно синхронных запросов (sel_write_context/sel_write_access).
- */
-int ksu_selinux_hide_run_with_backup(int (*fn)(void *), void *arg)
+static int ksu_b_context_struct_to_string(struct policydb *pol, struct context *context, char **scontext,
+					   u32 *scontext_len)
 {
-	struct policydb saved_pdb;
-	struct sidtab saved_sidtab;
-	u32 saved_granting;
-	int ret;
+	char *scontextp;
+
+	if (scontext)
+		*scontext = NULL;
+	*scontext_len = 0;
+
+	if (context->len) {
+		*scontext_len = context->len;
+		if (scontext) {
+			*scontext = kstrdup(context->str, GFP_ATOMIC);
+			if (!(*scontext))
+				return -ENOMEM;
+		}
+		return 0;
+	}
+
+	*scontext_len += strlen(sym_name(pol, SYM_USERS, context->user - 1)) + 1;
+	*scontext_len += strlen(sym_name(pol, SYM_ROLES, context->role - 1)) + 1;
+	*scontext_len += strlen(sym_name(pol, SYM_TYPES, context->type - 1)) + 1;
+	*scontext_len += mls_compute_context_len(context);
+
+	if (!scontext)
+		return 0;
+
+	scontextp = kmalloc(*scontext_len, GFP_ATOMIC);
+	if (!scontextp)
+		return -ENOMEM;
+	*scontext = scontextp;
+
+	sprintf(scontextp, "%s:%s:%s", sym_name(pol, SYM_USERS, context->user - 1),
+		sym_name(pol, SYM_ROLES, context->role - 1), sym_name(pol, SYM_TYPES, context->type - 1));
+	scontextp += strlen(scontextp);
+
+	mls_sid_to_context(context, &scontextp);
+	*scontextp = 0;
+	return 0;
+}
+
+static int ksu_b_constraint_expr_eval(struct policydb *pol, struct context *scontext, struct context *tcontext,
+				      struct constraint_expr *cexpr)
+{
+	u32 val1 = 0, val2 = 0;
+	struct context *c;
+	struct role_datum *r1, *r2;
+	struct mls_level *l1, *l2;
+	struct constraint_expr *e;
+	int s[CEXPR_MAXDEPTH];
+	int sp = -1;
+
+	for (e = cexpr; e; e = e->next) {
+		switch (e->expr_type) {
+		case CEXPR_NOT:
+			s[sp] = !s[sp];
+			continue;
+		case CEXPR_AND:
+			sp--;
+			s[sp] &= s[sp + 1];
+			continue;
+		case CEXPR_OR:
+			sp--;
+			s[sp] |= s[sp + 1];
+			continue;
+		case CEXPR_ATTR:
+			if (sp == (CEXPR_MAXDEPTH - 1))
+				return 0;
+			switch (e->attr) {
+			case CEXPR_USER:
+				val1 = scontext->user;
+				val2 = tcontext->user;
+				break;
+			case CEXPR_TYPE:
+				val1 = scontext->type;
+				val2 = tcontext->type;
+				break;
+			case CEXPR_ROLE:
+				val1 = scontext->role;
+				val2 = tcontext->role;
+				r1 = pol->role_val_to_struct[val1 - 1];
+				r2 = pol->role_val_to_struct[val2 - 1];
+				if (e->op == CEXPR_DOM) {
+					s[++sp] = ebitmap_get_bit(&r1->dominates, val2 - 1);
+					continue;
+				} else if (e->op == CEXPR_DOMBY) {
+					s[++sp] = ebitmap_get_bit(&r2->dominates, val1 - 1);
+					continue;
+				} else if (e->op == CEXPR_INCOMP) {
+					s[++sp] = (!ebitmap_get_bit(&r1->dominates, val2 - 1) &&
+						   !ebitmap_get_bit(&r2->dominates, val1 - 1));
+					continue;
+				}
+				break;
+			case CEXPR_L1L2:
+				l1 = &(scontext->range.level[0]);
+				l2 = &(tcontext->range.level[0]);
+				goto mls_ops;
+			case CEXPR_L1H2:
+				l1 = &(scontext->range.level[0]);
+				l2 = &(tcontext->range.level[1]);
+				goto mls_ops;
+			case CEXPR_H1L2:
+				l1 = &(scontext->range.level[1]);
+				l2 = &(tcontext->range.level[0]);
+				goto mls_ops;
+			case CEXPR_H1H2:
+				l1 = &(scontext->range.level[1]);
+				l2 = &(tcontext->range.level[1]);
+				goto mls_ops;
+			case CEXPR_L1H1:
+				l1 = &(scontext->range.level[0]);
+				l2 = &(scontext->range.level[1]);
+				goto mls_ops;
+			case CEXPR_L2H2:
+				l1 = &(tcontext->range.level[0]);
+				l2 = &(tcontext->range.level[1]);
+				goto mls_ops;
+mls_ops:
+				switch (e->op) {
+				case CEXPR_EQ:
+					s[++sp] = mls_level_eq(l1, l2);
+					continue;
+				case CEXPR_NEQ:
+					s[++sp] = !mls_level_eq(l1, l2);
+					continue;
+				case CEXPR_DOM:
+					s[++sp] = mls_level_dom(l1, l2);
+					continue;
+				case CEXPR_DOMBY:
+					s[++sp] = mls_level_dom(l2, l1);
+					continue;
+				case CEXPR_INCOMP:
+					s[++sp] = mls_level_incomp(l2, l1);
+					continue;
+				default:
+					return 0;
+				}
+			default:
+				return 0;
+			}
+
+			switch (e->op) {
+			case CEXPR_EQ:
+				s[++sp] = (val1 == val2);
+				break;
+			case CEXPR_NEQ:
+				s[++sp] = (val1 != val2);
+				break;
+			default:
+				return 0;
+			}
+			continue;
+		case CEXPR_NAMES:
+			if (sp == (CEXPR_MAXDEPTH - 1))
+				return 0;
+			c = scontext;
+			if (e->attr & CEXPR_TARGET)
+				c = tcontext;
+			if (e->attr & CEXPR_USER)
+				val1 = c->user;
+			else if (e->attr & CEXPR_ROLE)
+				val1 = c->role;
+			else if (e->attr & CEXPR_TYPE)
+				val1 = c->type;
+			else
+				return 0;
+
+			switch (e->op) {
+			case CEXPR_EQ:
+				s[++sp] = ebitmap_get_bit(&e->names, val1 - 1);
+				break;
+			case CEXPR_NEQ:
+				s[++sp] = !ebitmap_get_bit(&e->names, val1 - 1);
+				break;
+			default:
+				return 0;
+			}
+			continue;
+		default:
+			return 0;
+		}
+	}
+	return s[0];
+}
+
+static void ksu_b_compute_av(struct policydb *pol, struct context *scontext, struct context *tcontext, u16 tclass,
+			     struct av_decision *avd)
+{
+	struct constraint_node *constraint;
+	struct role_allow *ra;
+	struct avtab_key avkey;
+	struct avtab_node *node;
+	struct ebitmap *sattr, *tattr;
+	struct ebitmap_node *snode, *tnode;
+	struct class_datum *tclass_datum;
+	unsigned int i, j;
+	struct context lo_scontext, lo_tcontext, *tcontextp = tcontext;
+	struct av_decision lo_avd;
+	struct type_datum *source, *target;
+	u32 masked;
+
+	avd->allowed = 0;
+	avd->auditallow = 0;
+	avd->auditdeny = 0xffffffff;
+
+	if (unlikely(!tclass || tclass > pol->p_classes.nprim))
+		return;
+	tclass_datum = pol->class_val_to_struct[tclass - 1];
+
+	avkey.target_class = tclass;
+	avkey.specified = AVTAB_AV | AVTAB_XPERMS;
+	sattr = flex_array_get(pol->type_attr_map_array, scontext->type - 1);
+	tattr = flex_array_get(pol->type_attr_map_array, tcontext->type - 1);
+	if (!sattr || !tattr)
+		return;
+	ebitmap_for_each_positive_bit(sattr, snode, i) {
+		ebitmap_for_each_positive_bit(tattr, tnode, j) {
+			avkey.source_type = i + 1;
+			avkey.target_type = j + 1;
+			for (node = avtab_search_node(&pol->te_avtab, &avkey); node;
+			     node = avtab_search_node_next(node, avkey.specified)) {
+				if (node->key.specified == AVTAB_ALLOWED)
+					avd->allowed |= node->datum.u.data;
+				else if (node->key.specified == AVTAB_AUDITALLOW)
+					avd->auditallow |= node->datum.u.data;
+				else if (node->key.specified == AVTAB_AUDITDENY)
+					avd->auditdeny &= node->datum.u.data;
+			}
+			cond_compute_av(&pol->te_cond_avtab, &avkey, avd, NULL);
+		}
+	}
+
+	constraint = tclass_datum->constraints;
+	while (constraint) {
+		if ((constraint->permissions & (avd->allowed)) &&
+		    !ksu_b_constraint_expr_eval(pol, scontext, tcontext, constraint->expr))
+			avd->allowed &= ~(constraint->permissions);
+		constraint = constraint->next;
+	}
+
+	if (tclass == pol->process_class && (avd->allowed & pol->process_trans_perms) &&
+	    scontext->role != tcontext->role) {
+		for (ra = pol->role_allow; ra; ra = ra->next) {
+			if (scontext->role == ra->role && tcontext->role == ra->new_role)
+				break;
+		}
+		if (!ra)
+			avd->allowed &= ~pol->process_trans_perms;
+	}
+
+	source = flex_array_get_ptr(pol->type_val_to_struct_array, scontext->type - 1);
+	if (!source || !source->bounds)
+		return;
+	target = flex_array_get_ptr(pol->type_val_to_struct_array, tcontext->type - 1);
+	if (!target)
+		return;
+	memset(&lo_avd, 0, sizeof(lo_avd));
+	memcpy(&lo_scontext, scontext, sizeof(lo_scontext));
+	lo_scontext.type = source->bounds;
+	if (target->bounds) {
+		memcpy(&lo_tcontext, tcontext, sizeof(lo_tcontext));
+		lo_tcontext.type = target->bounds;
+		tcontextp = &lo_tcontext;
+	}
+	ksu_b_compute_av(pol, &lo_scontext, tcontextp, tclass, &lo_avd);
+	masked = ~lo_avd.allowed & avd->allowed;
+	avd->allowed &= ~masked;
+}
+
+int ksu_selinux_hide_context_to_sid(const char *scontext, u32 scontext_len, u32 *sid)
+{
+	struct context ctx;
+	int rc;
 
 	mutex_lock(&ksu_hide_swap_mutex);
 	if (!ksu_hide_have_backup) {
 		mutex_unlock(&ksu_hide_swap_mutex);
 		return -ENODEV;
 	}
-
-	write_lock(&policy_rwlock);
-	saved_pdb = policydb;
-	saved_sidtab = sidtab;
-	saved_granting = latest_granting;
-	policydb = ksu_hide_backup_pdb;
-	sidtab = ksu_hide_backup_sidtab;
-	latest_granting = 1;
-	write_unlock(&policy_rwlock);
-	avc_ss_reset(0);
-
-	ret = fn(arg);
-
-	write_lock(&policy_rwlock);
-	policydb = saved_pdb;
-	sidtab = saved_sidtab;
-	latest_granting = saved_granting;
-	write_unlock(&policy_rwlock);
-	avc_ss_reset(saved_granting);
-
+	rc = string_to_context_struct(&ksu_hide_backup_pdb, &ksu_hide_backup_sidtab, (char *)scontext, scontext_len,
+				      &ctx, SECSID_NULL);
+	if (!rc) {
+		rc = sidtab_context_to_sid(&ksu_hide_backup_sidtab, &ctx, sid);
+		context_destroy(&ctx);
+	}
 	mutex_unlock(&ksu_hide_swap_mutex);
-	return ret;
+	return rc;
+}
+
+int ksu_selinux_hide_sid_to_context(u32 sid, char **scontext, u32 *scontext_len)
+{
+	struct context *context;
+	int rc;
+
+	mutex_lock(&ksu_hide_swap_mutex);
+	if (!ksu_hide_have_backup) {
+		mutex_unlock(&ksu_hide_swap_mutex);
+		return -ENODEV;
+	}
+	context = sidtab_search(&ksu_hide_backup_sidtab, sid);
+	if (!context) {
+		mutex_unlock(&ksu_hide_swap_mutex);
+		return -EINVAL;
+	}
+	rc = ksu_b_context_struct_to_string(&ksu_hide_backup_pdb, context, scontext, scontext_len);
+	mutex_unlock(&ksu_hide_swap_mutex);
+	return rc;
+}
+
+int ksu_selinux_hide_compute_av(u32 ssid, u32 tsid, u16 tclass, struct av_decision *avd)
+{
+	struct context *scontext, *tcontext;
+
+	mutex_lock(&ksu_hide_swap_mutex);
+	if (!ksu_hide_have_backup) {
+		mutex_unlock(&ksu_hide_swap_mutex);
+		return -ENODEV;
+	}
+	avd->allowed = 0;
+	avd->auditallow = 0;
+	avd->auditdeny = 0xffffffff;
+	avd->seqno = 1;
+	avd->flags = 0;
+	scontext = sidtab_search(&ksu_hide_backup_sidtab, ssid);
+	tcontext = sidtab_search(&ksu_hide_backup_sidtab, tsid);
+	if (!scontext || !tcontext) {
+		mutex_unlock(&ksu_hide_swap_mutex);
+		return -EINVAL;
+	}
+	ksu_b_compute_av(&ksu_hide_backup_pdb, scontext, tcontext, tclass, avd);
+	mutex_unlock(&ksu_hide_swap_mutex);
+	return 0;
 }
 #endif
 
