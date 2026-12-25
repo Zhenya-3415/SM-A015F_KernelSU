@@ -14,7 +14,7 @@ jobs:
       GH_REPO: ${{ github.repository }}
     steps:
       - run: |
-          gh run download 51699184170 -n kernel -D art
+          gh run download 51745059642 -n kernel -D art
           cp art/boot/Image.gz art/.config art/Module.symvers .
           sha256sum Image.gz .config Module.symvers > SHA256SUMS
-          gh release create kernel-test3 --prerelease --target kernel --title "KernelSU 4.9 test3 (не проверено на устройстве)" --notes "Сборка ветки kernel" Image.gz .config Module.symvers SHA256SUMS
+          gh release create kernel-test4 --prerelease --target kernel --title "KernelSU 4.9 test4 (не проверено на устройстве)" --notes "Сборка ветки kernel" Image.gz .config Module.symvers SHA256SUMS
