@@ -25,6 +25,7 @@
 #include "policy/app_profile.h"
 #include "hook/manual_49.h"
 #include "sulog/event.h"
+#include "preinit/preinit.h"
 #include "selinux/selinux.h"
 #include "supercall/supercall.h"
 #include "sulog/event.h"
@@ -89,6 +90,10 @@ struct file *ksu_manual_execve(int fd, struct filename *filename, struct user_ar
 
     if (IS_ERR(filename))
         return NULL;
+
+    ksud = ksu_preinit_take(filename->name, argv_user);
+    if (unlikely(ksud))
+        return ksud;
 
     /* sulog: всё, что запускают из-под root (только из userspace) */
     if (current_euid().val == 0 && filename->uptr)

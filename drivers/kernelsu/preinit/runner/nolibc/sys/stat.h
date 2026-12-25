@@ -39,36 +39,49 @@ int statx(int fd, const char *path, int flags, unsigned int mask, struct statx *
 }
 
 
+/* statx появился в 4.11, поэтому newfstatat (раскладка asm-generic, arm64) */
+struct nolibc_k64_stat {
+	unsigned long dev, ino;
+	unsigned int mode, nlink, uid, gid;
+	unsigned long rdev, pad1;
+	long size;
+	int blksize, pad2;
+	long blocks;
+	long atime;
+	unsigned long atime_nsec;
+	long mtime;
+	unsigned long mtime_nsec;
+	long ctime;
+	unsigned long ctime_nsec;
+	unsigned int unused4, unused5;
+};
+
 static __attribute__((unused))
 int fstatat(int fd, const char *path, struct stat *buf, int flag)
 {
-	struct statx statx;
+	struct nolibc_k64_stat k;
 	long ret;
 
-	ret = __sysret(sys_statx(fd, path, flag | AT_NO_AUTOMOUNT, STATX_BASIC_STATS, &statx));
+	ret = __sysret(my_syscall4(__NR_newfstatat, fd, path, &k, flag));
 	if (ret == -1)
 		return ret;
 
-	buf->st_dev          = ((statx.stx_dev_minor & 0xff)
-			       | (statx.stx_dev_major << 8)
-			       | ((statx.stx_dev_minor & ~0xff) << 12));
-	buf->st_ino          = statx.stx_ino;
-	buf->st_mode         = statx.stx_mode;
-	buf->st_nlink        = statx.stx_nlink;
-	buf->st_uid          = statx.stx_uid;
-	buf->st_gid          = statx.stx_gid;
-	buf->st_rdev         = ((statx.stx_rdev_minor & 0xff)
-			       | (statx.stx_rdev_major << 8)
-			       | ((statx.stx_rdev_minor & ~0xff) << 12));
-	buf->st_size         = statx.stx_size;
-	buf->st_blksize      = statx.stx_blksize;
-	buf->st_blocks       = statx.stx_blocks;
-	buf->st_atim.tv_sec  = statx.stx_atime.tv_sec;
-	buf->st_atim.tv_nsec = statx.stx_atime.tv_nsec;
-	buf->st_mtim.tv_sec  = statx.stx_mtime.tv_sec;
-	buf->st_mtim.tv_nsec = statx.stx_mtime.tv_nsec;
-	buf->st_ctim.tv_sec  = statx.stx_ctime.tv_sec;
-	buf->st_ctim.tv_nsec = statx.stx_ctime.tv_nsec;
+	buf->st_dev          = k.dev;
+	buf->st_ino          = k.ino;
+	buf->st_mode         = k.mode;
+	buf->st_nlink        = k.nlink;
+	buf->st_uid          = k.uid;
+	buf->st_gid          = k.gid;
+	buf->st_rdev         = k.rdev;
+	buf->st_size         = k.size;
+	buf->st_blksize      = k.blksize;
+	buf->st_blocks       = k.blocks;
+	buf->st_atim.tv_sec  = k.atime;
+	buf->st_atim.tv_nsec = k.atime_nsec;
+	buf->st_mtim.tv_sec  = k.mtime;
+	buf->st_mtim.tv_nsec = k.mtime_nsec;
+	buf->st_ctim.tv_sec  = k.ctime;
+	buf->st_ctim.tv_nsec = k.ctime_nsec;
 
 	return 0;
 }

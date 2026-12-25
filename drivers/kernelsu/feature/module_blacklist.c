@@ -1,3 +1,4 @@
+#include <linux/version.h>
 #include <asm/barrier.h>
 #include <linux/init.h>
 #include <linux/moduleparam.h>
@@ -47,6 +48,37 @@ static const struct kernel_param_ops block_modules_param_ops = {
 module_param_cb(block_modules, &block_modules_param_ops, NULL, 0);
 
 // Merge the configured names into the kernel's native module_blacklist.
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 14, 0)
+/* '-' и '_' в именах модулей равнозначны */
+bool ksu_module_blocked(const char *name)
+{
+    const char *p = block_modules;
+
+    while (*p) {
+        const char *n = name;
+
+        while (*p && *p != ',' && *n && (*p == *n || ((*p == '-' || *p == '_') && (*n == '-' || *n == '_')))) {
+            p++;
+            n++;
+        }
+        if (!*n && (!*p || *p == ','))
+            return true;
+        while (*p && *p != ',')
+            p++;
+        if (*p)
+            p++;
+    }
+    return false;
+}
+
+void __init ksu_module_blacklist_init(void)
+{
+}
+
+void __exit ksu_module_blacklist_exit(void)
+{
+}
+#else
 void __init ksu_module_blacklist_init(void)
 {
     char **native_blacklist;
@@ -94,3 +126,4 @@ void __exit ksu_module_blacklist_exit(void)
     // stays valid even after KernelSU is unloaded. The one-time, bounded
     // allocation is deliberately leaked.
 }
+#endif

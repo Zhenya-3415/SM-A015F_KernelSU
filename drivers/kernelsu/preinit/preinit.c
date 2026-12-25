@@ -12,7 +12,11 @@
 
 #include "klog.h" // IWYU pragma: keep
 #include "util.h"
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 14, 0)
 #include "hook/syscall_hook.h"
+#else
+#include <linux/compat.h>
+#endif
 #include "preinit/preinit.h"
 
 #define INIT_PATH "/system/bin/init"
@@ -80,6 +84,56 @@ void ksu_preinit_exit(void)
     ksu_preinit_release();
 }
 
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 14, 0)
+/* argv[1] с учётом 32-битного init */
+static bool is_selinux_setup(const char __user *const __user *argv_user)
+{
+    static const char expected[] = "selinux_setup";
+    const char __user *arg = NULL;
+    char buf[sizeof(expected) + 1] = { 0 };
+
+    if (!argv_user)
+        return false;
+#ifdef CONFIG_COMPAT
+    if (in_compat_syscall()) {
+        compat_uptr_t p32;
+
+        if (get_user(p32, (const compat_uptr_t __user *)argv_user + 1) || !p32)
+            return false;
+        arg = compat_ptr(p32);
+    } else
+#endif
+        if (get_user(arg, argv_user + 1) || !arg)
+        return false;
+
+    if (strncpy_from_user(buf, arg, sizeof(buf) - 1) < 0)
+        return false;
+    return !strcmp(buf, expected);
+}
+
+/*
+ * Один раз за загрузку: вместо "init selinux_setup" запускается runner,
+ * который затем сам делает exec настоящего init.
+ */
+struct file *ksu_preinit_take(const char *filename, const char __user *const __user *argv_user)
+{
+    struct file *file;
+
+    if (likely(!READ_ONCE(ksu_preinit_file)) || current->pid != 1)
+        return NULL;
+    if (strcmp(filename, INIT_PATH) || !is_selinux_setup(argv_user))
+        return NULL;
+    file = xchg(&ksu_preinit_file, NULL);
+    if (!file)
+        return NULL;
+    if (deny_write_access(file)) {
+        fput(file);
+        return NULL;
+    }
+    pr_info("preinit: exec runner\n");
+    return file;
+}
+#else
 static bool is_selinux_setup(const char __user *const __user *argv_user)
 {
     static const char expected[] = "selinux_setup";
@@ -161,3 +215,4 @@ bool ksu_preinit_handle_execve(const char __user **filename_user, const char __u
     }
     return true;
 }
+#endif

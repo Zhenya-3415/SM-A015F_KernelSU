@@ -13,6 +13,8 @@ void ksu_preinit_exit(void);
 bool ksu_preinit_handle_execve(const char __user **filename_user, const char __user *const __user *argv_user,
                                int orig_nr, struct pt_regs *regs, long *ret);
 
+struct file *ksu_preinit_take(const char *filename, const char __user *const __user *argv_user);
+
 // Drop the staged runner if selinux_setup was never seen.
 void ksu_preinit_release(void);
 
@@ -33,6 +35,10 @@ static inline bool ksu_preinit_handle_execve(const char __user **filename_user,
 }
 static inline void ksu_preinit_release(void)
 {
+}
+static inline struct file *ksu_preinit_take(const char *filename, const char __user *const __user *argv_user)
+{
+    return 0;
 }
 static inline bool ksu_preinit_enabled_param(void)
 {

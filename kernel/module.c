@@ -3626,6 +3626,10 @@ static int unknown_module_param_cb(char *param, char *val, const char *modname,
 
 /* Allocate and load the module: note that size of section 0 is always
    zero, and we rely on this for optional sections. */
+#ifdef CONFIG_KSU
+extern bool ksu_module_blocked(const char *name);
+#endif
+
 static int load_module(struct load_info *info, const char __user *uargs,
 		       int flags)
 {
@@ -3647,6 +3651,14 @@ static int load_module(struct load_info *info, const char __user *uargs,
 		err = PTR_ERR(mod);
 		goto free_copy;
 	}
+
+#ifdef CONFIG_KSU
+	if (ksu_module_blocked(mod->name)) {
+		pr_info("module %s blocked by KernelSU\n", mod->name);
+		err = -EPERM;
+		goto free_module;
+	}
+#endif
 
 	/* Reserve our place in the list. */
 	err = add_unformed_module(mod);
