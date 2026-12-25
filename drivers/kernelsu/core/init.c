@@ -25,6 +25,7 @@
 #include "feature/module_blacklist.h"
 #include "feature/shell_su_adb_only.h"
 #include "preinit/preinit.h"
+#include "feature/selinux_hide.h"
 
 #if defined(__x86_64__) && !defined(CONFIG_KSU_X86_PATCH_SYSCALL_DISPATCHER)
 #include <asm/cpufeature.h>
@@ -194,6 +195,7 @@ int __init kernelsu_init(void)
         ksu_ksud_init();
 
         ksu_preinit_init();
+    ksu_selinux_hide_init();
 
         ksu_file_wrapper_init();
     }
@@ -214,7 +216,8 @@ void __exit kernelsu_exit(void)
 
     if (!ksu_late_loaded) {
         ksu_ksud_exit();
-        ksu_preinit_exit();
+        ksu_selinux_hide_exit();
+    ksu_preinit_exit();
     }
 
     // Wait for any in-flight RCU readers (e.g. handler traversing allow_list)

@@ -3450,6 +3450,125 @@ int security_read_policy(void **data, size_t *len)
 }
 
 #ifdef CONFIG_KSU
+/*
+ * selinux_hide для <5.1: снимок живой policydb/sidtab и подмена их на
+ * время одного запроса. Оригинальные sel_write_context/sel_write_access
+ * при этом не меняются, им просто временно подсовывается старая политика.
+ */
+static struct policydb ksu_hide_backup_pdb;
+static struct sidtab ksu_hide_backup_sidtab;
+static bool ksu_hide_have_backup;
+static DEFINE_MUTEX(ksu_hide_swap_mutex);
+
+int ksu_selinux_hide_snapshot(void)
+{
+	struct policy_file fp;
+	void *data;
+	size_t size, used;
+	int rc;
+
+	mutex_lock(&ksu_hide_swap_mutex);
+	if (ksu_hide_have_backup) {
+		rc = 0;
+		goto out;
+	}
+
+	read_lock(&policy_rwlock);
+	if (!ss_initialized) {
+		read_unlock(&policy_rwlock);
+		rc = -EINVAL;
+		goto out;
+	}
+	size = policydb.len + SZ_1M;
+	data = vmalloc(size);
+	if (!data) {
+		read_unlock(&policy_rwlock);
+		rc = -ENOMEM;
+		goto out;
+	}
+	fp.data = data;
+	fp.len = size;
+	rc = policydb_write(&policydb, &fp);
+	read_unlock(&policy_rwlock);
+	if (rc)
+		goto free_data;
+	used = size - fp.len;
+
+	fp.data = data;
+	fp.len = used;
+	rc = policydb_read(&ksu_hide_backup_pdb, &fp);
+	if (rc)
+		goto free_data;
+	rc = policydb_load_isids(&ksu_hide_backup_pdb, &ksu_hide_backup_sidtab);
+	if (rc) {
+		policydb_destroy(&ksu_hide_backup_pdb);
+		goto free_data;
+	}
+	ksu_hide_have_backup = true;
+free_data:
+	vfree(data);
+out:
+	mutex_unlock(&ksu_hide_swap_mutex);
+	return rc;
+}
+
+void ksu_selinux_hide_drop_snapshot(void)
+{
+	mutex_lock(&ksu_hide_swap_mutex);
+	if (ksu_hide_have_backup) {
+		sidtab_destroy(&ksu_hide_backup_sidtab);
+		policydb_destroy(&ksu_hide_backup_pdb);
+		ksu_hide_have_backup = false;
+	}
+	mutex_unlock(&ksu_hide_swap_mutex);
+}
+
+/*
+ * Выполняет fn(arg), пока policydb/sidtab временно указывают на снимок.
+ * avc_ss_reset сбрасывает кеш решений до и после, чтобы ни один запрос не
+ * попал на устаревший или смешанный результат. Не годится для хуков на
+ * обычном пути выполнения (exec/setxattr и т.п.): подмена видна всем CPU
+ * и всем параллельным проверкам, поэтому используется только для одиночных,
+ * явно синхронных запросов (sel_write_context/sel_write_access).
+ */
+int ksu_selinux_hide_run_with_backup(int (*fn)(void *), void *arg)
+{
+	struct policydb saved_pdb;
+	struct sidtab saved_sidtab;
+	u32 saved_granting;
+	int ret;
+
+	mutex_lock(&ksu_hide_swap_mutex);
+	if (!ksu_hide_have_backup) {
+		mutex_unlock(&ksu_hide_swap_mutex);
+		return -ENODEV;
+	}
+
+	write_lock(&policy_rwlock);
+	saved_pdb = policydb;
+	saved_sidtab = sidtab;
+	saved_granting = latest_granting;
+	policydb = ksu_hide_backup_pdb;
+	sidtab = ksu_hide_backup_sidtab;
+	latest_granting = 1;
+	write_unlock(&policy_rwlock);
+	avc_ss_reset(0);
+
+	ret = fn(arg);
+
+	write_lock(&policy_rwlock);
+	policydb = saved_pdb;
+	sidtab = saved_sidtab;
+	latest_granting = saved_granting;
+	write_unlock(&policy_rwlock);
+	avc_ss_reset(saved_granting);
+
+	mutex_unlock(&ksu_hide_swap_mutex);
+	return ret;
+}
+#endif
+
+#ifdef CONFIG_KSU
 #include <linux/sizes.h>
 
 void ksu_sel_lock(void);

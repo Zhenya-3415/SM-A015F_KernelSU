@@ -1,6 +1,7 @@
 kernelsu-objs := core/init.o
 kernelsu-objs += hook/manual_49.o
 kernelsu-objs += infra/file_wrapper.o
+kernelsu-objs += feature/selinux_hide_49.o
 
 kernelsu-objs += feature/kernel_umount.o
 kernelsu-objs += feature/module_blacklist.o
