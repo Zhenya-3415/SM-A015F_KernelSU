@@ -5,6 +5,7 @@
  */
 #include <linux/compat.h>
 #include <linux/cred.h>
+#include <linux/kallsyms.h>
 #include <linux/sched.h>
 #include <linux/seccomp.h>
 #include <asm/ptrace.h>
@@ -14,6 +15,7 @@
 #include "uapi/supercall.h"
 #include "hook/manual_49.h"
 #include "hook/setuid_hook.h"
+#include "sulog/event.h"
 #include "policy/allowlist.h"
 #include "manager/manager_identity.h"
 #include "infra/file_wrapper.h"
@@ -43,23 +45,23 @@ bool ksu_manual_seccomp_allow(int nr)
     return is_uid_manager(uid) || ksu_is_allow_uid_for_current(uid);
 }
 
-/* Обёртка tty для su пока не портирована: ksud получает ошибку. */
-int ksu_install_file_wrapper(int fd)
-{
-    return -EOPNOTSUPP;
-}
-
-void ksu_file_wrapper_init(void)
-{
-}
-
-/* Поиск символов ядра не портирован: адреса ядра наружу не отдаём. */
+/* Поиск символов ядра. Адреса отдаются только через root-only ioctl. */
 unsigned long find_kernel_symbol_exact(const char *symbol_name)
 {
-    return 0;
+    return kallsyms_lookup_name(symbol_name);
 }
 
 int ksu_lookup_kernel_symbols(const char *const *names, unsigned long *addrs, u32 count)
 {
-    return -EOPNOTSUPP;
+    u32 i;
+
+    for (i = 0; i < count; i++)
+        addrs[i] = kallsyms_lookup_name(names[i]);
+    return 0;
+}
+
+void ksu_manual_execve_done(void *log, int retval)
+{
+    if (log)
+        ksu_sulog_emit_pending(log, retval, GFP_KERNEL);
 }

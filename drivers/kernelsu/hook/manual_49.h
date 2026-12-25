@@ -8,7 +8,9 @@ struct filename;
 struct kstat;
 struct user_arg_ptr;
 
-struct file *ksu_manual_execve(int fd, struct filename *filename, struct user_arg_ptr *argv, int flags);
+struct file *ksu_manual_execve(int fd, struct filename *filename, struct user_arg_ptr *argv, int flags,
+                               const char __user *const __user *argv_user, void **log);
+void ksu_manual_execve_done(void *log, int retval);
 void ksu_manual_su_path(const char __user **filename_user);
 void ksu_manual_vfs_read(struct file *file);
 void ksu_manual_vfs_fstat(struct file *file, struct kstat *stat);

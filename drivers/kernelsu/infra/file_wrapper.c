@@ -1,3 +1,269 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#include <linux/version.h>
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 14, 0)
+/* Обёртка fd для 4.9: набор file_operations и anon inode здесь свои. */
+#include <linux/anon_inodes.h>
+#include <linux/dcache.h>
+#include <linux/file.h>
+#include <linux/fs.h>
+#include <linux/mount.h>
+#include <linux/poll.h>
+#include <linux/slab.h>
+
+#include "objsec.h"
+#include "flask.h"
+#include "ksu.h"
+#include "klog.h" // IWYU pragma: keep
+#include "selinux/selinux.h"
+#include "infra/file_wrapper.h"
+
+struct ksu_file_wrapper {
+    struct file *orig;
+    struct file_operations ops;
+};
+
+static struct vfsmount *ksu_anon_mnt __read_mostly;
+
+#define ORIG(f) (((struct ksu_file_wrapper *)(f)->private_data)->orig)
+
+static loff_t ksu_wrapper_llseek(struct file *fp, loff_t off, int whence)
+{
+    return ORIG(fp)->f_op->llseek(ORIG(fp), off, whence);
+}
+
+static ssize_t ksu_wrapper_read(struct file *fp, char __user *buf, size_t n, loff_t *off)
+{
+    return ORIG(fp)->f_op->read(ORIG(fp), buf, n, off);
+}
+
+static ssize_t ksu_wrapper_write(struct file *fp, const char __user *buf, size_t n, loff_t *off)
+{
+    return ORIG(fp)->f_op->write(ORIG(fp), buf, n, off);
+}
+
+static ssize_t ksu_wrapper_read_iter(struct kiocb *iocb, struct iov_iter *iter)
+{
+    struct file *fp = iocb->ki_filp;
+    ssize_t ret;
+
+    iocb->ki_filp = ORIG(fp);
+    ret = iocb->ki_filp->f_op->read_iter(iocb, iter);
+    iocb->ki_filp = fp;
+    return ret;
+}
+
+static ssize_t ksu_wrapper_write_iter(struct kiocb *iocb, struct iov_iter *iter)
+{
+    struct file *fp = iocb->ki_filp;
+    ssize_t ret;
+
+    iocb->ki_filp = ORIG(fp);
+    ret = iocb->ki_filp->f_op->write_iter(iocb, iter);
+    iocb->ki_filp = fp;
+    return ret;
+}
+
+static unsigned int ksu_wrapper_poll(struct file *fp, struct poll_table_struct *pt)
+{
+    return ORIG(fp)->f_op->poll(ORIG(fp), pt);
+}
+
+static long ksu_wrapper_ioctl(struct file *fp, unsigned int cmd, unsigned long arg)
+{
+    return ORIG(fp)->f_op->unlocked_ioctl(ORIG(fp), cmd, arg);
+}
+
+#ifdef CONFIG_COMPAT
+static long ksu_wrapper_compat_ioctl(struct file *fp, unsigned int cmd, unsigned long arg)
+{
+    return ORIG(fp)->f_op->compat_ioctl(ORIG(fp), cmd, arg);
+}
+#endif
+
+static int ksu_wrapper_fsync(struct file *fp, loff_t start, loff_t end, int datasync)
+{
+    return ORIG(fp)->f_op->fsync(ORIG(fp), start, end, datasync);
+}
+
+static int ksu_wrapper_fasync(int fd, struct file *fp, int on)
+{
+    return ORIG(fp)->f_op->fasync(fd, ORIG(fp), on);
+}
+
+static int ksu_wrapper_flush(struct file *fp, fl_owner_t id)
+{
+    return ORIG(fp)->f_op->flush(ORIG(fp), id);
+}
+
+static int ksu_wrapper_release(struct inode *inode, struct file *fp)
+{
+    struct ksu_file_wrapper *w = fp->private_data;
+
+    /* ops лежит внутри w: снимаем до освобождения */
+    fp->f_op = NULL;
+    fput(w->orig);
+    kfree(w);
+    return 0;
+}
+
+static struct ksu_file_wrapper *ksu_create_file_wrapper(struct file *orig)
+{
+    const struct file_operations *o = orig->f_op;
+    struct ksu_file_wrapper *w = kzalloc(sizeof(*w), GFP_KERNEL);
+
+    if (!w)
+        return NULL;
+    get_file(orig);
+    w->orig = orig;
+    w->ops.llseek = o->llseek ? ksu_wrapper_llseek : NULL;
+    w->ops.read = o->read ? ksu_wrapper_read : NULL;
+    w->ops.write = o->write ? ksu_wrapper_write : NULL;
+    w->ops.read_iter = o->read_iter ? ksu_wrapper_read_iter : NULL;
+    w->ops.write_iter = o->write_iter ? ksu_wrapper_write_iter : NULL;
+    w->ops.poll = o->poll ? ksu_wrapper_poll : NULL;
+    w->ops.unlocked_ioctl = o->unlocked_ioctl ? ksu_wrapper_ioctl : NULL;
+#ifdef CONFIG_COMPAT
+    w->ops.compat_ioctl = o->compat_ioctl ? ksu_wrapper_compat_ioctl : NULL;
+#endif
+    w->ops.fsync = o->fsync ? ksu_wrapper_fsync : NULL;
+    w->ops.fasync = o->fasync ? ksu_wrapper_fasync : NULL;
+    w->ops.flush = o->flush ? ksu_wrapper_flush : NULL;
+    w->ops.release = ksu_wrapper_release;
+    return w;
+}
+
+/* повторное открытие через /proc/<pid>/fd */
+static int ksu_wrapper_open(struct inode *inode, struct file *fp)
+{
+    struct path *orig_path = fp->f_path.dentry->d_fsdata;
+    struct file *orig = dentry_open(orig_path, fp->f_flags, current_cred());
+    struct ksu_file_wrapper *w;
+
+    if (IS_ERR(orig))
+        return PTR_ERR(orig);
+    w = ksu_create_file_wrapper(orig);
+    fput(orig);
+    if (!w)
+        return -ENOMEM;
+    fp->private_data = w;
+    replace_fops(fp, &w->ops);
+    return 0;
+}
+
+static const struct file_operations ksu_wrapper_inode_fops = {
+    .open = ksu_wrapper_open,
+};
+
+static char *ksu_wrapper_d_dname(struct dentry *dentry, char *buf, int len)
+{
+    return d_path(dentry->d_fsdata, buf, len);
+}
+
+static void ksu_wrapper_d_release(struct dentry *dentry)
+{
+    struct path *p = dentry->d_fsdata;
+
+    path_put(p);
+    kfree(p);
+}
+
+static const struct dentry_operations ksu_wrapper_d_ops = {
+    .d_dname = ksu_wrapper_d_dname,
+    .d_release = ksu_wrapper_d_release,
+};
+
+int ksu_install_file_wrapper(int fd)
+{
+    struct qstr name = QSTR_INIT("[ksu_fdwrapper]", 15);
+    struct file *orig, *file;
+    struct ksu_file_wrapper *w;
+    struct inode_security_struct *isec;
+    struct inode *inode;
+    struct path path, *orig_path;
+    int out_fd, ret = -ENOMEM;
+
+    if (!ksu_anon_mnt)
+        return -ENODEV;
+    orig = fget(fd);
+    if (!orig)
+        return -EBADF;
+    out_fd = get_unused_fd_flags(O_CLOEXEC);
+    if (out_fd < 0) {
+        ret = out_fd;
+        goto out_orig;
+    }
+    w = ksu_create_file_wrapper(orig);
+    orig_path = kmalloc(sizeof(*orig_path), GFP_KERNEL);
+    if (!w || !orig_path)
+        goto out_alloc;
+    inode = alloc_anon_inode(ksu_anon_mnt->mnt_sb);
+    if (IS_ERR(inode)) {
+        ret = PTR_ERR(inode);
+        goto out_alloc;
+    }
+    path.dentry = d_alloc_pseudo(ksu_anon_mnt->mnt_sb, &name);
+    if (!path.dentry) {
+        iput(inode);
+        goto out_alloc;
+    }
+    path.mnt = mntget(ksu_anon_mnt);
+    d_instantiate(path.dentry, inode);
+
+    /* libc смотрит на тип файла через fstat() */
+    inode->i_mode = file_inode(orig)->i_mode;
+    inode->i_rdev = file_inode(orig)->i_rdev;
+    inode->i_fop = &ksu_wrapper_inode_fops;
+    isec = inode->i_security;
+    if (isec) {
+        isec->sid = ksu_file_sid;
+        isec->sclass = S_ISCHR(inode->i_mode) ? SECCLASS_CHR_FILE : SECCLASS_FILE;
+        isec->initialized = 1; /* LABEL_INITIALIZED */
+        inode->i_flags &= ~S_PRIVATE;
+    }
+
+    file = alloc_file(&path, OPEN_FMODE(orig->f_flags), &w->ops);
+    if (IS_ERR(file)) {
+        ret = PTR_ERR(file);
+        path_put(&path);
+        goto out_alloc;
+    }
+    file->f_flags = orig->f_flags & (O_ACCMODE | O_NONBLOCK);
+    file->private_data = w;
+
+    *orig_path = orig->f_path;
+    path_get(orig_path);
+    path.dentry->d_fsdata = orig_path;
+    path.dentry->d_op = &ksu_wrapper_d_ops;
+
+    fd_install(out_fd, file);
+    ret = out_fd;
+    goto out_orig;
+
+out_alloc:
+    kfree(orig_path);
+    if (w) {
+        fput(w->orig);
+        kfree(w);
+    }
+    put_unused_fd(out_fd);
+out_orig:
+    fput(orig);
+    return ret;
+}
+
+void __init ksu_file_wrapper_init(void)
+{
+    static const struct file_operations tmp = {};
+    struct file *dummy = anon_inode_getfile("ksu_dummy", &tmp, NULL, 0);
+
+    if (IS_ERR(dummy)) {
+        pr_err("file_wrapper: init failed: %ld\n", PTR_ERR(dummy));
+        return;
+    }
+    ksu_anon_mnt = mntget(dummy->f_path.mnt);
+    fput(dummy);
+}
+#else
 #include <linux/gfp.h>
 #include <linux/fdtable.h>
 #include <linux/export.h>
@@ -598,3 +864,4 @@ void __init ksu_file_wrapper_init(void)
     fput(dummy);
 #endif
 }
+#endif

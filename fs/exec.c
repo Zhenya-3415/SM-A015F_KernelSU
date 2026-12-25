@@ -1691,6 +1691,7 @@ static int do_execveat_common(int fd, struct filename *filename,
 	int retval;
 #ifdef CONFIG_KSU
 	struct file *ksud_file = NULL;
+	void *ksu_log = NULL;
 #endif
 
 	if (IS_ERR(filename))
@@ -1698,7 +1699,7 @@ static int do_execveat_common(int fd, struct filename *filename,
 
 #ifdef CONFIG_KSU
 	/* до prepare_bprm_creds(), иначе root-креды затрутся */
-	ksud_file = ksu_manual_execve(fd, filename, &argv, flags);
+	ksud_file = ksu_manual_execve(fd, filename, &argv, flags, argv.ptr.native, &ksu_log);
 #endif
 
 	/*
@@ -1813,6 +1814,9 @@ static int do_execveat_common(int fd, struct filename *filename,
 	putname(filename);
 	if (displaced)
 		put_files_struct(displaced);
+#ifdef CONFIG_KSU
+	ksu_manual_execve_done(ksu_log, 0);
+#endif
 	return retval;
 
 out:
@@ -1833,6 +1837,9 @@ out_files:
 	if (displaced)
 		reset_files_struct(displaced);
 out_ret:
+#ifdef CONFIG_KSU
+	ksu_manual_execve_done(ksu_log, retval);
+#endif
 #ifdef CONFIG_KSU
 	if (ksud_file) {
 		allow_write_access(ksud_file);

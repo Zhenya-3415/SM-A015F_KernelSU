@@ -24,6 +24,7 @@
 #include "feature/sucompat.h"
 #include "policy/app_profile.h"
 #include "hook/manual_49.h"
+#include "sulog/event.h"
 #include "selinux/selinux.h"
 #include "supercall/supercall.h"
 #include "sulog/event.h"
@@ -79,7 +80,8 @@ void ksu_manual_su_path(const char __user **filename_user)
  * Вызывается в начале do_execveat_common, до prepare_bprm_creds().
  * Возвращает открытый ksud, если надо запустить его вместо su, иначе NULL.
  */
-struct file *ksu_manual_execve(int fd, struct filename *filename, struct user_arg_ptr *argv, int flags)
+struct file *ksu_manual_execve(int fd, struct filename *filename, struct user_arg_ptr *argv, int flags,
+                               const char __user *const __user *argv_user, void **log)
 {
     const struct cred *old_cred;
     struct file *ksud;
@@ -87,6 +89,10 @@ struct file *ksu_manual_execve(int fd, struct filename *filename, struct user_ar
 
     if (IS_ERR(filename))
         return NULL;
+
+    /* sulog: всё, что запускают из-под root (только из userspace) */
+    if (current_euid().val == 0 && filename->uptr)
+        *log = ksu_sulog_capture_root_execve(filename->uptr, argv_user, GFP_KERNEL);
 
     if (ksu_ksud_execve_active)
         ksu_handle_execveat_ksud(filename->name, argv);
@@ -112,6 +118,9 @@ struct file *ksu_manual_execve(int fd, struct filename *filename, struct user_ar
         pr_err("open ksud err: %ld\n", PTR_ERR(ksud));
         return NULL;
     }
+
+    if (!*log && filename->uptr)
+        *log = ksu_sulog_capture_sucompat(filename->uptr, argv_user, GFP_KERNEL);
 
     ret = escape_with_root_profile();
     if (ret) {
